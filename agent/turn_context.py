@@ -38,6 +38,11 @@ from agent.model_metadata import (
 logger = logging.getLogger(__name__)
 
 
+def _memory_review_is_available(agent: Any) -> bool:
+    """Return whether this runtime can perform the post-turn memory review."""
+    return "memory" in agent.valid_tool_names or agent.api_mode == "codex_app_server"
+
+
 def _compression_made_progress(
     orig_len: int, new_len: int, orig_tokens: int, new_tokens: int
 ) -> bool:
@@ -305,8 +310,9 @@ def build_turn_context(
 
     # Track memory nudge trigger (turn-based, checked here).
     should_review_memory = False
+    memory_review_available = _memory_review_is_available(agent)
     if (agent._memory_nudge_interval > 0
-            and "memory" in agent.valid_tool_names
+            and memory_review_available
             and agent._memory_store):
         agent._turns_since_memory += 1
         if agent._turns_since_memory >= agent._memory_nudge_interval:

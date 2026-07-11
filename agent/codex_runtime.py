@@ -19,10 +19,21 @@ from __future__ import annotations
 import logging
 import os
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
 logger = logging.getLogger(__name__)
+
+
+def _profile_codex_home() -> str | None:
+    explicit = os.environ.get("CODEX_HOME", "").strip()
+    if explicit:
+        return explicit
+    hermes_home = os.environ.get("HERMES_HOME", "").strip()
+    if not hermes_home:
+        return None
+    return str(Path(hermes_home).expanduser() / "codex")
 
 
 def _codex_note_to_tool_progress(note: dict) -> tuple[str, str, dict] | None:
@@ -334,6 +345,28 @@ def run_codex_app_server_turn(
             approval_callback = _get_approval_callback()
         except Exception:
             approval_callback = None
+        if approval_callback is None:
+            try:
+                from tools.approval import _is_gateway_approval_context, request_gateway_approval
+
+                if _is_gateway_approval_context():
+                    def _gateway_approval_callback(
+                        command: str,
+                        description: str,
+                        *,
+                        allow_permanent: bool = False,
+                    ) -> str:
+                        return request_gateway_approval(
+                            command,
+                            description,
+                            pattern_key="codex_apps",
+                            pattern_keys=["codex_apps"],
+                            allow_permanent=allow_permanent,
+                        )
+
+                    approval_callback = _gateway_approval_callback
+            except Exception:
+                approval_callback = None
 
         # Gateway / cron contexts have no UI to surface codex's approval
         # requests through, so codex app-server exec / apply_patch requests
@@ -374,6 +407,8 @@ def run_codex_app_server_turn(
 
         agent._codex_session = CodexAppServerSession(
             cwd=cwd,
+            codex_home=_profile_codex_home(),
+            developer_instructions=getattr(agent, "_cached_system_prompt", None),
             approval_callback=approval_callback,
             request_routing=_ServerRequestRouting(
                 auto_approve_exec=auto_approve_requests,

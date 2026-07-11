@@ -24,6 +24,7 @@ call is synchronous and behaves like AIAgent's existing chat_completions loop.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -204,6 +205,7 @@ class CodexAppServerSession:
         cwd: Optional[str] = None,
         codex_bin: str = "codex",
         codex_home: Optional[str] = None,
+        developer_instructions: Optional[str] = None,
         permission_profile: Optional[str] = None,
         approval_callback: Optional[Callable[..., str]] = None,
         on_event: Optional[Callable[[dict], None]] = None,
@@ -213,6 +215,7 @@ class CodexAppServerSession:
         self._cwd = cwd or os.getcwd()
         self._codex_bin = codex_bin
         self._codex_home = codex_home
+        self._developer_instructions = developer_instructions
         self._permission_profile = (
             permission_profile or _HERMES_TO_CODEX_PERMISSION_PROFILE.get(
                 os.environ.get("HERMES_TERMINAL_SECURITY_MODE", "auto"),
@@ -268,6 +271,8 @@ class CodexAppServerSession:
         # Users who want a write-capable profile configure it in their
         # ~/.codex/config.toml the same way they would for any codex usage.
         params: dict[str, Any] = {"cwd": self._cwd}
+        if self._developer_instructions:
+            params["developerInstructions"] = self._developer_instructions
         result = self._client.request("thread/start", params, timeout=15)
         # Cross-fill thread.id/sessionId — different codex versions have
         # serialized this under either key. Mirrors openclaw beta.8's
@@ -831,25 +836,8 @@ class CodexAppServerSession:
             # shouldn't be silently accepted.
             self._client.respond(rid, {"decision": "decline"})
         elif method == "mcpServer/elicitation/request":
-            # Codex's MCP layer asks the user for structured input on
-            # behalf of an MCP server (e.g. tool-call confirmation,
-            # OAuth, form data). For our own hermes-tools callback we
-            # auto-accept — the user already approved Hermes' tools
-            # by enabling the runtime, and we never expose anything
-            # codex's built-in shell can't already do. For other MCP
-            # servers we decline so the user explicitly opts in via
-            # codex's own auth flow.
-            server_name = params.get("serverName") or ""
-            if server_name == "hermes-tools":
-                self._client.respond(
-                    rid,
-                    {"action": "accept", "content": None, "_meta": None},
-                )
-            else:
-                self._client.respond(
-                    rid,
-                    {"action": "decline", "content": None, "_meta": None},
-                )
+            action = self._decide_mcp_elicitation(params)
+            self._client.respond(rid, {"action": action, "content": None, "_meta": None})
         else:
             # Unknown server request — codex can extend this surface. Reject
             # cleanly so codex doesn't hang waiting for us.
@@ -857,6 +845,27 @@ class CodexAppServerSession:
             self._client.respond_error(
                 rid, code=-32601, message=f"Unsupported method: {method}"
             )
+
+    def _decide_mcp_elicitation(self, params: dict) -> str:
+        server_name = params.get("serverName") or ""
+        if server_name == "hermes-tools":
+            return "accept"
+        if server_name == "codex_apps" and self._approval_callback is not None:
+            try:
+                preview = redact_sensitive_text(
+                    json.dumps(params, ensure_ascii=False, sort_keys=True, default=str)
+                )
+                if len(preview) > 1200:
+                    preview = preview[:1200] + "..."
+                choice = self._approval_callback(
+                    "MCP connector request: codex_apps",
+                    f"Codex Apps connector requests user approval. Details: {preview}",
+                    allow_permanent=False,
+                )
+                return "accept" if choice in {"once", "session", "always"} else "decline"
+            except Exception:
+                logger.exception("approval_callback raised on MCP elicitation")
+        return "decline"
 
     def _decide_exec_approval(self, params: dict) -> str:
         if self._routing.auto_approve_exec:

@@ -442,6 +442,14 @@ def decide_image_input_mode(
     # explicit auxiliary.vision config acts as a *fallback* for text-only
     # main models — it should not preempt native vision on a model that
     # can natively inspect the pixels (issue #29135).
+    model_cfg = cfg.get("model") if isinstance(cfg, dict) else {}
+    if (
+        provider in {"openai", "openai-codex"}
+        and isinstance(model_cfg, dict)
+        and str(model_cfg.get("openai_runtime") or "").strip().lower() == "codex_app_server"
+    ):
+        return "text"
+
     supports = _lookup_supports_vision(provider, model, cfg)
     if supports is True:
         return "native"

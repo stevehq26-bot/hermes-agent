@@ -389,6 +389,12 @@ def _maybe_apply_codex_app_server_runtime(
     return api_mode
 
 
+def _wants_codex_app_server_runtime(provider: str, model_cfg: Optional[Dict[str, Any]]) -> bool:
+    if provider not in {"openai", "openai-codex"} or not model_cfg:
+        return False
+    return str(model_cfg.get("openai_runtime") or "").strip().lower() == "codex_app_server"
+
+
 def _resolve_runtime_from_pool_entry(
     *,
     provider: str,
@@ -1655,6 +1661,18 @@ def resolve_runtime_provider(
         explicit_base_url=explicit_base_url,
     )
     model_cfg = _get_model_config()
+    if _wants_codex_app_server_runtime(provider, model_cfg):
+        base_url = str(model_cfg.get("base_url") or "").strip().rstrip("/")
+        if provider == "openai-codex":
+            base_url = base_url or DEFAULT_CODEX_BASE_URL
+        return {
+            "provider": provider,
+            "api_mode": "codex_app_server",
+            "base_url": base_url,
+            "api_key": "",
+            "source": "codex-app-server",
+            "requested_provider": requested_provider,
+        }
     explicit_runtime = _resolve_explicit_runtime(
         provider=provider,
         requested_provider=requested_provider,

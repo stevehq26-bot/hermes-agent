@@ -2534,6 +2534,40 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict,
     return {"resolved": resolved, "choice": choice, "reason": entry.reason}
 
 
+def request_gateway_approval(
+    command: str,
+    description: str,
+    *,
+    pattern_key: str = "manual",
+    pattern_keys: Optional[list[str]] = None,
+    allow_permanent: bool = False,
+) -> str:
+    """Use the active gateway approval queue for a non-terminal request."""
+    session_key = get_current_session_key()
+    all_keys = list(pattern_keys or [pattern_key]) or [pattern_key]
+    with _lock:
+        notify_cb = _gateway_notify_cbs.get(session_key)
+    if notify_cb is None:
+        return "unavailable"
+    decision = _await_gateway_decision(
+        session_key,
+        notify_cb,
+        {
+            "command": command,
+            "description": description,
+            "pattern_key": pattern_key,
+            "pattern_keys": all_keys,
+            "allow_permanent": bool(allow_permanent),
+        },
+        surface="gateway",
+    )
+    if decision.get("notify_failed"):
+        return "unavailable"
+    if not decision.get("resolved"):
+        return "timeout"
+    return decision.get("choice") or "timeout"
+
+
 def check_all_command_guards(command: str, env_type: str,
                              approval_callback=None,
                              has_host_access: bool = False) -> dict:
